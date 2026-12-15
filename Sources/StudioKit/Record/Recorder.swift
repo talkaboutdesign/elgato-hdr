@@ -94,12 +94,22 @@ final class Recorder {
 
     func time(_ ns: UInt64) -> Double { ns > startNs ? Double(ns - startNs) / 1e9 : 0 }
 
+    /// Snap an arrival (in frames since the start) to the nominal frame grid: removes USB arrival jitter, keeps holes for
+    /// dropped frames. Plain rounding is not enough: when arrivals sit near the half-frame point, jitter of any size
+    /// sends two consecutive frames to one slot, so one is discarded and a hole left, and a slow drift between the
+    /// card's clock and the host's walks every long recording through that point. So the slot after the last one is
+    /// preferred while the arrival is within 0.75 frame of it; a really dropped frame arrives a whole frame later than
+    /// that slot and still leaves its hole. (Found and fixed by cxybiaoge-yyq, issue #26.)
+    static func gridIndex(ideal: Double, last: Int64) -> Int64 {
+        if last >= 0 && abs(ideal - Double(last + 1)) < 0.75 { return last + 1 }
+        return Int64(ideal.rounded())
+    }
+
     func appendVideo(_ pb: CVPixelBuffer, ns: UInt64) {
         let t = time(ns)
         queue.async { [self] in
             guard !finished, writer.status == .writing else { return }
-            // Snap arrival time to the nominal frame grid: removes USB arrival jitter, keeps holes for dropped frames.
-            let index = Int64((t * fps).rounded())
+            let index = Recorder.gridIndex(ideal: t * fps, last: lastIndex)
             if index <= lastIndex { dupFrames += 1; return }
             if lastIndex >= 0 && index > lastIndex + 1 { gapFrames += Int(index - lastIndex - 1) }
             guard video.isReadyForMoreMediaData else { droppedVideo += 1; return }
